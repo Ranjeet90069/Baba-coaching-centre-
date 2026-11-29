@@ -899,12 +899,13 @@
             </div>
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
                 <div>
-                    <label class="lbl">Aadhaar Card No.</label>
-                    <input type="text" id="inStuAadhaar" class="input-3d" placeholder="XXXX-XXXX-1234">
+                    <label class="lbl">Class / Batch *</label>
+                    <input type="text" id="inStuClassText" list="stuClassDatalist" class="input-3d" required placeholder="Select or type class">
+                    <datalist id="stuClassDatalist"></datalist>
                 </div>
                 <div>
-                    <label class="lbl">Previous Due / Old Balance (₹) (Default 0)</label>
-                    <input type="number" id="inStuFee" class="input-3d" value="0" min="0">
+                    <label class="lbl">Aadhaar Card No.</label>
+                    <input type="text" id="inStuAadhaar" class="input-3d" placeholder="XXXX-XXXX-1234">
                 </div>
             </div>
             <div>
@@ -1231,22 +1232,26 @@
     </div>
 </div>
 
-<!-- 9. Add / Manage Classes Modal (Add & Delete Classes) -->
+<!-- 9. Add / Edit / Manage Classes Modal -->
 <div id="addClassModal" class="modal-overlay hidden">
     <div class="modal-sheet">
         <div class="sheet-bar"></div>
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-            <h3 style="font-size: 16px; font-weight: 900;">📚 Manage Classes (Add &amp; Delete)</h3>
+            <h3 style="font-size: 16px; font-weight: 900;">📚 Manage Classes (Add, Edit &amp; Delete)</h3>
             <button type="button" onclick="closeModal('addClassModal')" class="btn-3d btn-light" style="padding: 5px 10px;">✕</button>
         </div>
 
-        <form onsubmit="createNewClass(event)" style="background: #eff6ff; border: 1.5px solid #bfdbfe; padding: 11px; border-radius: 16px; display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px;">
-            <div style="font-size: 11px; font-weight: 900; color: #0e336b; text-transform: uppercase;">➕ Add New Class / Batch</div>
+        <form id="classFormBox" onsubmit="createNewClass(event)" style="background: #eff6ff; border: 1.5px solid #bfdbfe; padding: 11px; border-radius: 16px; display: flex; flex-direction: column; gap: 8px; margin-bottom: 14px;">
+            <input type="hidden" id="editClassIdIn" value="">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <div id="classFormModeLabel" style="font-size: 11px; font-weight: 900; color: #0e336b; text-transform: uppercase;">➕ Add New Class / Batch</div>
+                <button type="button" id="btnCancelEditClass" onclick="resetClassFormToAddMode()" class="hidden btn-3d btn-light" style="padding: 3px 8px; font-size: 10px;">Cancel Edit</button>
+            </div>
             <div style="display: grid; grid-template-columns: 1.3fr 1fr; gap: 8px;">
                 <input type="text" id="inNewClassTitle" class="input-3d" required placeholder="e.g. Class 11th Science">
                 <input type="text" id="inNewClassTiming" class="input-3d" placeholder="e.g. 8:00 AM - 10:00 AM">
             </div>
-            <button type="submit" class="btn-3d btn-green" style="width: 100%; padding: 10px; font-size: 13px;">
+            <button type="submit" id="btnSaveClassSubmit" class="btn-3d btn-green" style="width: 100%; padding: 10px; font-size: 13px;">
                 ✅ Add Class
             </button>
         </form>
@@ -2025,10 +2030,18 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
                 updateSyncStatusUI('● Live Sync', true);
                 if (json.payload && (forceApply || Number(json.version) > lastSyncedVersion)) {
                     const activeUser = db.currentUser;
+                    const keptClassId = localSelectedClassId || db.selectedClassId;
                     const remote = json.payload;
                     if (Array.isArray(remote.classes) && Array.isArray(remote.students)) {
                         lastSyncedVersion = Number(json.version) || lastSyncedVersion;
                         db = remote;
+                        if (keptClassId && db.classes.some(c => c.id === keptClassId)) {
+                            db.selectedClassId = keptClassId;
+                            localSelectedClassId = keptClassId;
+                        } else if (db.classes.length > 0) {
+                            db.selectedClassId = db.classes[0].id;
+                            localSelectedClassId = db.selectedClassId;
+                        }
                         if (!db.parentPasswords) db.parentPasswords = {};
                         if (!Array.isArray(db.teachers)) db.teachers = [];
                         if (!Array.isArray(db.exams)) db.exams = [];
@@ -2071,6 +2084,8 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
         try {
             const payload = JSON.parse(JSON.stringify(db));
             delete payload.currentUser;
+            delete payload.selectedClassId;
+            delete payload.activeTab;
             const updater = db.currentUser
                 ? `${db.currentUser.name || db.currentUser.role} (${db.currentUser.role})`
                 : 'Principal';
@@ -2194,6 +2209,8 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
     saveLocalDBOnly();
 
     let activeLoginTab = 'principal';
+    let localActiveTab = 'attendance';
+    let localSelectedClassId = '';
     let tempUploadedPhoto = '';
     let tempUploadedAadhaar = '';
     let pendingDeleteClassId = null;
@@ -2564,6 +2581,17 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
             el.classList.toggle('hidden', !isAdmin);
         });
 
+        if (localSelectedClassId && db.classes.some(c => c.id === localSelectedClassId)) {
+            db.selectedClassId = localSelectedClassId;
+        } else if (db.selectedClassId) {
+            localSelectedClassId = db.selectedClassId;
+        }
+        ['attendance', 'students', 'teachers', 'fees', 'exams', 'settings'].forEach(t => {
+            const pageEl = document.getElementById('page-' + t);
+            const btnEl = document.getElementById('navBtn-' + t);
+            if (pageEl) pageEl.classList.toggle('hidden', t !== localActiveTab);
+            if (btnEl) btnEl.classList.toggle('active', t === localActiveTab);
+        });
         renderClassStrip();
         renderAttendanceCards();
         renderStudentCards();
@@ -3667,6 +3695,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
     // 4. NAVIGATION, CLASSES (ADD & DELETE) & PERSONAL WHATSAPP HELPER
     // =========================================================================
     function switchTab(tab) {
+        localActiveTab = tab;
         const scroller = document.querySelector('#mainAppView .main-scroll');
         if (scroller) scroller.scrollTop = 0;
         ['attendance', 'students', 'teachers', 'fees', 'exams', 'settings'].forEach(t => {
@@ -3698,14 +3727,45 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
             <button type="button" onclick="openManageClassesModal()" class="class-chip" style="background:#dcfce7;border-color:#16a34a;color:#166534;">
                 + Add Class
             </button>
-            <button type="button" onclick="openManageClassesModal()" class="class-chip" style="background:#fee2e2;border-color:#dc2626;color:#991b1b;">
-                🗑️ Manage
+            <button type="button" onclick="openManageClassesModal(); if(db.selectedClassId) startEditClass(db.selectedClassId);" class="class-chip" style="background:#dbeafe;border-color:#1d4ed8;color:#1e40af;">
+                ✏️ Edit Class
             </button>
         ` : '';
         strip.innerHTML = chipsHtml + adminChips;
     }
 
+    function resetClassFormToAddMode() {
+        const editIn = document.getElementById('editClassIdIn');
+        const lbl = document.getElementById('classFormModeLabel');
+        const btn = document.getElementById('btnSaveClassSubmit');
+        const cancelBtn = document.getElementById('btnCancelEditClass');
+        const formBox = document.getElementById('classFormBox');
+        if (editIn) editIn.value = '';
+        if (lbl) lbl.textContent = '➕ Add New Class / Batch';
+        if (btn) { btn.textContent = '✅ Add Class'; btn.className = 'btn-3d btn-green'; }
+        if (cancelBtn) cancelBtn.classList.add('hidden');
+        if (formBox) { formBox.style.background = '#eff6ff'; formBox.style.borderColor = '#bfdbfe'; }
+        document.getElementById('inNewClassTitle').value = '';
+        document.getElementById('inNewClassTiming').value = '';
+    }
+
+    function startEditClass(classId) {
+        const cls = db.classes.find(c => c.id === classId);
+        if (!cls) return;
+        document.getElementById('editClassIdIn').value = cls.id;
+        document.getElementById('inNewClassTitle').value = cls.name || '';
+        document.getElementById('inNewClassTiming').value = cls.timing || '';
+        document.getElementById('classFormModeLabel').textContent = '✏️ Edit Class Name & Timing';
+        const btn = document.getElementById('btnSaveClassSubmit');
+        if (btn) { btn.textContent = '💾 Update Class'; btn.className = 'btn-3d btn-navy'; }
+        document.getElementById('btnCancelEditClass').classList.remove('hidden');
+        const formBox = document.getElementById('classFormBox');
+        if (formBox) { formBox.style.background = '#fefce8'; formBox.style.borderColor = '#f59e0b'; }
+        document.getElementById('inNewClassTitle').focus();
+    }
+
     function openManageClassesModal() {
+        resetClassFormToAddMode();
         renderManageClassesList();
         openModal('addClassModal');
     }
@@ -3726,7 +3786,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
             const isSelected = c.id === db.selectedClassId;
             return `
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px;background:${isSelected ? '#fefce8' : '#f8fafc'};border:1.5px solid ${isSelected ? '#f59e0b' : '#e2e8f0'};border-radius:14px;">
-                <div style="min-width:0;">
+                <div style="min-width:0;flex:1;">
                     <div style="font-size:13px;font-weight:900;color:#0f172a;">
                         ${esc(c.name)} ${isSelected ? '<span class="badge badge-amber" style="margin-left:4px;">Active</span>' : ''}
                     </div>
@@ -3734,14 +3794,20 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
                         ${c.timing ? `⏰ ${esc(c.timing)} • ` : ''}🎓 ${stuCount} Students
                     </div>
                 </div>
-                <button type="button" onclick="promptDeleteClass('${c.id}')" class="btn-3d btn-red" style="padding:7px 11px;font-size:11px;flex-shrink:0;">
-                    🗑️ Delete
-                </button>
+                <div style="display:flex;gap:5px;flex-shrink:0;">
+                    <button type="button" onclick="startEditClass('${c.id}')" class="btn-3d btn-light" style="padding:7px 9px;font-size:11px;" title="Edit Class">
+                        ✏️ Edit
+                    </button>
+                    <button type="button" onclick="promptDeleteClass('${c.id}')" class="btn-3d btn-red" style="padding:7px 9px;font-size:11px;" title="Delete Class">
+                        🗑️
+                    </button>
+                </div>
             </div>`;
         }).join('');
     }
 
     function selectClass(cid) {
+        localSelectedClassId = cid;
         db.selectedClassId = cid;
         saveLocalDBOnly();
         renderClassStrip();
@@ -3754,14 +3820,34 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
 
     function createNewClass(e) {
         e.preventDefault();
+        const editId = (document.getElementById('editClassIdIn').value || '').trim();
         const title = document.getElementById('inNewClassTitle').value.trim();
         const timing = (document.getElementById('inNewClassTiming').value || '').trim();
         if (!title) return;
+
+        if (editId) {
+            const existing = db.classes.find(c => c.id === editId);
+            if (existing) {
+                existing.name = title;
+                existing.timing = timing;
+            }
+            resetClassFormToAddMode();
+            saveDB();
+            renderClassStrip();
+            renderManageClassesList();
+            renderAttendanceCards();
+            renderStudentCards();
+            renderFeeCards();
+            renderExamCards();
+            showToast(`Class "${title}" updated & synced!`);
+            return;
+        }
+
         const id = 'c_' + Date.now();
         db.classes.push({ id, name: title, timing });
+        localSelectedClassId = id;
         db.selectedClassId = id;
-        document.getElementById('inNewClassTitle').value = '';
-        document.getElementById('inNewClassTiming').value = '';
+        resetClassFormToAddMode();
         saveDB();
         renderClassStrip();
         renderManageClassesList();
@@ -4083,20 +4169,38 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
         }).join('');
     }
 
+    function populateStudentClassDatalist() {
+        const dl = document.getElementById('stuClassDatalist');
+        if (!dl) return;
+        dl.innerHTML = (db.classes || []).map(c => `<option value="${esc(c.name)}"></option>`).join('');
+    }
+
+    function resolveOrCreateClassByName(classNameRaw) {
+        const cleanName = String(classNameRaw || '').trim();
+        if (!cleanName) return db.selectedClassId || (db.classes[0] ? db.classes[0].id : 'c1');
+        const existing = (db.classes || []).find(c => String(c.name || '').trim().toLowerCase() === cleanName.toLowerCase());
+        if (existing) return existing.id;
+        const newId = 'c_' + Date.now();
+        db.classes.push({ id: newId, name: cleanName, timing: '' });
+        return newId;
+    }
+
     function openAddStudentModal() {
         tempUploadedPhoto = '';
         tempUploadedAadhaar = '';
         tempUploadedAadhaarBack = '';
         activeStudentImgUploads = 0;
         updateStudentUploadUiState();
+        populateStudentClassDatalist();
+        const curCls = (db.classes || []).find(c => c.id === db.selectedClassId);
         document.getElementById('stuModalTitle').textContent = 'Add New Student Admission';
         document.getElementById('editStuId').value = '';
         document.getElementById('inStuName').value = '';
         document.getElementById('inStuRoll').value = '';
         document.getElementById('inStuParent').value = '';
         document.getElementById('inStuPhone').value = '';
+        document.getElementById('inStuClassText').value = curCls ? curCls.name : '';
         document.getElementById('inStuAadhaar').value = '';
-        document.getElementById('inStuFee').value = '0';
         document.getElementById('inStuParentPass').value = '';
         ['stuPhotoUploadStatus', 'stuAadhaarFrontStatus', 'stuAadhaarBackStatus'].forEach(id => {
             const el = document.getElementById(id);
@@ -4114,15 +4218,17 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
         tempUploadedAadhaarBack = stu.aadhaarBackImg || '';
         activeStudentImgUploads = 0;
         updateStudentUploadUiState();
+        populateStudentClassDatalist();
+        const stuCls = (db.classes || []).find(c => c.id === stu.classId);
         const cleanP = String(stu.phone).replace(/\D/g, '').slice(-10);
-        document.getElementById('stuModalTitle').textContent = 'Edit Student & Parent No.';
+        document.getElementById('stuModalTitle').textContent = 'Edit Student Profile & Class';
         document.getElementById('editStuId').value = stu.id;
         document.getElementById('inStuName').value = stu.name;
         document.getElementById('inStuRoll').value = stu.roll;
         document.getElementById('inStuParent').value = stu.parent;
         document.getElementById('inStuPhone').value = stu.phone;
+        document.getElementById('inStuClassText').value = stuCls ? stuCls.name : '';
         document.getElementById('inStuAadhaar').value = stu.aadhaar || '';
-        document.getElementById('inStuFee').value = stu.feeTotal || 1500;
         document.getElementById('inStuParentPass').value = (db.parentPasswords && db.parentPasswords[cleanP]) || '';
         document.getElementById('stuPhotoUploadStatus').textContent = tempUploadedPhoto ? '✅ Saved' : '';
         document.getElementById('stuAadhaarFrontStatus').textContent = tempUploadedAadhaar ? '✅ Saved' : '';
@@ -4563,8 +4669,9 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
         const roll = document.getElementById('inStuRoll').value.trim();
         const parent = document.getElementById('inStuParent').value.trim();
         const phone = document.getElementById('inStuPhone').value.replace(/\D/g, '').slice(-10);
+        const classInputVal = document.getElementById('inStuClassText').value.trim();
+        const targetClassId = resolveOrCreateClassByName(classInputVal);
         const aadhaar = document.getElementById('inStuAadhaar').value.trim();
-        const feeTotal = Number(document.getElementById('inStuFee').value) || 0;
         const customParentPass = (document.getElementById('inStuParentPass').value || '').trim();
 
         if (customParentPass && phone.length === 10) {
@@ -4576,7 +4683,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
             const stu = db.students.find(s => s.id === editId);
             if (stu) {
                 stu.name = name; stu.roll = roll; stu.parent = parent;
-                stu.phone = phone; stu.aadhaar = aadhaar; stu.feeTotal = feeTotal;
+                stu.phone = phone; stu.classId = targetClassId; stu.aadhaar = aadhaar;
                 if (tempUploadedPhoto) stu.photo = tempUploadedPhoto;
                 if (tempUploadedAadhaar) {
                     stu.aadhaarFrontImg = tempUploadedAadhaar;
@@ -4584,18 +4691,18 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
                 }
                 if (tempUploadedAadhaarBack) stu.aadhaarBackImg = tempUploadedAadhaarBack;
             }
-            showToast('Student profile, photo & Aadhaar updated!');
+            showToast('Student profile, class & photo updated!');
         } else {
             db.students.push({
                 id: 's_' + Date.now(),
-                classId: db.selectedClassId,
+                classId: targetClassId,
                 name, roll, parent, phone, aadhaar,
-                feeTotal, feePaid: 0,
-                feeMonths: feeTotal > 0 ? [{ month: '0000-00', label: 'Previous Due (Old Balance)', shortName: 'Previous Due', amount: feeTotal }] : [],
+                feeTotal: 0, feePaid: 0,
+                feeMonths: [],
                 lastReceiptNo: 'BCC-' + Math.floor(1000 + Math.random() * 9000),
                 lastPayMode: 'Cash',
                 lastPayDate: getTodayISO(),
-                lastPayRemark: feeTotal > 0 ? 'Previous Due Added' : 'Account Started (0)',
+                lastPayRemark: 'Account Started (0)',
                 photo: tempUploadedPhoto,
                 aadhaarFrontImg: tempUploadedAadhaar,
                 aadhaarImg: tempUploadedAadhaar,
@@ -4603,8 +4710,11 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
             });
             showToast(`Student ${name} added & synced!`);
         }
+        localSelectedClassId = targetClassId;
+        db.selectedClassId = targetClassId;
         saveDB();
         closeModal('studentModal');
+        renderClassStrip();
         renderAttendanceCards();
         renderStudentCards();
         renderFeeCards();
@@ -6155,7 +6265,10 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
         mount.innerHTML = filtered.map(t => {
             const isActive = t.active !== false;
             const isTchAdmin = t.role === 'admin';
-            const shareText = `नमस्ते ${t.name} जी,\n*${coaching}* ${isTchAdmin ? 'Admin Teacher' : 'Teacher'} App Login Details:\n📱 Mobile Login ID: *${t.phone}*\n🔑 Password: *${t.password || ''}*\n📚 Subject: ${t.subject}\n(केवल इसी मोबाइल नंबर से लॉगिन होगा)`;
+            const liveAppLink = (window.location.href && window.location.href.startsWith('http'))
+                ? window.location.href.split('#')[0].split('?')[0]
+                : 'https://ranjeet90069.github.io/Baba-coaching-centre-/';
+            const shareText = `नमस्ते ${t.name} जी,\n*${coaching}* ${isTchAdmin ? 'Admin Teacher' : 'Teacher'} App Login Details:\n🌐 App Link (New Version): ${liveAppLink}\n📱 Mobile Login ID: *${t.phone}*\n🔑 Password: *${t.password || ''}*\n📚 Subject: ${t.subject}\n(ऊपर दिए गए लिंक से ऐप खोलें और केवल इसी मोबाइल नंबर से लॉगिन करें)`;
             const waUrl = getPersonalWhatsAppLink(t.phone, shareText);
             const avHtml = renderAvatarCircle(t.photo, (t.name || 'T')[0], 54, isTchAdmin ? '#f59e0b' : '#1d4ed8');
 
