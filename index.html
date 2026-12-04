@@ -570,7 +570,7 @@
 
                 <div class="card-3d no-print" style="display: flex; flex-direction: column; gap: 8px;">
                     <div style="display: flex; gap: 8px; align-items: center;">
-                        <input type="date" id="attDatePicker" onchange="renderAttendanceCards()" class="input-3d" style="padding: 8px 10px; font-size: 13px; flex: 1;">
+                        <input type="date" id="attDatePicker" onchange="onAttDateChange(this.value)" class="input-3d" style="padding: 8px 10px; font-size: 13px; flex: 1;">
                         <button type="button" onclick="markAllPresent()" class="btn-3d btn-green" style="padding: 9px 12px; font-size: 11px; white-space: nowrap;">
                             ✅ All Present
                         </button>
@@ -2022,19 +2022,58 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
 
     async function pullFromGoogleSheets(forceApply = false) {
         const url = getWebAppUrl();
-        if (!url || isPushingToCloud) return false;
+        if (!url || isPushingToCloud || isPullingFromCloud) return false;
+        if (!forceApply && (hasPendingLocalChanges || localMutationSeq > pushedMutationSeq)) return false;
+        isPullingFromCloud = true;
         try {
             const resp = await fetch(url + '?t=' + Date.now(), { method: 'GET' });
             const json = await resp.json();
             if (json && json.ok) {
                 updateSyncStatusUI('● Live Sync', true);
+                if (!forceApply && (isPushingToCloud || hasPendingLocalChanges || localMutationSeq > pushedMutationSeq)) return false;
                 if (json.payload && (forceApply || Number(json.version) > lastSyncedVersion)) {
                     const activeUser = db.currentUser;
                     const keptClassId = localSelectedClassId || db.selectedClassId;
                     const remote = json.payload;
                     if (Array.isArray(remote.classes) && Array.isArray(remote.students)) {
                         lastSyncedVersion = Number(json.version) || lastSyncedVersion;
+                        const localAttBackup = (db && db.attendance && typeof db.attendance === 'object') ? db.attendance : {};
+                        const localStuMap = {};
+                        ((db && Array.isArray(db.students)) ? db.students : []).forEach(ls => {
+                            localStuMap[ls.id] = ls;
+                        });
                         db = remote;
+                        // Preserve newer local student fee state if local feeUpdatedAt is newer than remote
+                        let needsRePush = false;
+                        db.students = db.students.map(rs => {
+                            const ls = localStuMap[rs.id];
+                            if (ls && (Number(ls.feeUpdatedAt) || 0) > (Number(rs.feeUpdatedAt) || 0)) {
+                                needsRePush = true;
+                                return {
+                                    ...rs,
+                                    feeTotal: ls.feeTotal,
+                                    feePaid: ls.feePaid,
+                                    feeMonths: ls.feeMonths,
+                                    feeHistory: ls.feeHistory,
+                                    lastReceiptNo: ls.lastReceiptNo,
+                                    lastPayMode: ls.lastPayMode,
+                                    lastPayDate: ls.lastPayDate,
+                                    lastPayRemark: ls.lastPayRemark,
+                                    feeUpdatedAt: ls.feeUpdatedAt
+                                };
+                            }
+                            return rs;
+                        });
+                        if (!db.attendance || typeof db.attendance !== 'object') db.attendance = {};
+                        // Merge any locally recorded attendance dates/entries if missing in remote
+                        Object.keys(localAttBackup).forEach(dtKey => {
+                            if (!db.attendance[dtKey] || typeof db.attendance[dtKey] !== 'object') {
+                                if (Object.keys(localAttBackup[dtKey] || {}).length > 0) {
+                                    db.attendance[dtKey] = localAttBackup[dtKey];
+                                    needsRePush = true;
+                                }
+                            }
+                        });
                         if (keptClassId && db.classes.some(c => c.id === keptClassId)) {
                             db.selectedClassId = keptClassId;
                             localSelectedClassId = keptClassId;
@@ -2058,6 +2097,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
                         db.currentUser = activeUser;
                         saveLocalDBOnly();
                         routeCurrentScreen();
+                        if (needsRePush) scheduleCloudSave(true);
                         return true;
                     }
                 }
@@ -2065,6 +2105,8 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
         } catch (err) {
             console.warn('Pull sync error:', err);
             updateSyncStatusUI('● Sync Retrying...', false);
+        } finally {
+            isPullingFromCloud = false;
         }
         return false;
     }
@@ -2079,6 +2121,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
     async function pushToGoogleSheets(isInitial = false) {
         const url = getWebAppUrl();
         if (!url) return;
+        const seqAtPushStart = localMutationSeq;
         isPushingToCloud = true;
         updateSyncStatusUI('● Saving...', true);
         try {
@@ -2102,7 +2145,13 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
             const json = await resp.json();
             if (json && json.ok) {
                 lastSyncedVersion = Number(json.version) || (lastSyncedVersion + 1);
-                updateSyncStatusUI('● Live Sync', true);
+                pushedMutationSeq = Math.max(pushedMutationSeq, seqAtPushStart);
+                if (localMutationSeq <= pushedMutationSeq) {
+                    hasPendingLocalChanges = false;
+                    updateSyncStatusUI('● Live Sync', true);
+                } else {
+                    scheduleCloudSave(true);
+                }
                 if (isInitial) showToast('Google Sheets & Drive Live Sync Connected!');
             } else {
                 updateSyncStatusUI('● Sync Error', false);
@@ -2199,9 +2248,11 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
         return seeded;
     }
 
-    function saveDB() {
+    function saveDB(immediate = false) {
+        localMutationSeq++;
+        hasPendingLocalChanges = true;
         saveLocalDBOnly();
-        scheduleCloudSave(false);
+        scheduleCloudSave(immediate);
     }
 
     let db = loadDB();
@@ -2211,6 +2262,11 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
     let activeLoginTab = 'principal';
     let localActiveTab = 'attendance';
     let localSelectedClassId = '';
+    let localSelectedAttDate = '';
+    let hasPendingLocalChanges = false;
+    let isPullingFromCloud = false;
+    let localMutationSeq = 0;
+    let pushedMutationSeq = 0;
     let tempUploadedPhoto = '';
     let tempUploadedAadhaar = '';
     let pendingDeleteClassId = null;
@@ -3322,23 +3378,27 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
         }
         const lv = (db.leaves || []).find(x => x.id === leaveId);
         if (!lv) return;
-        lv.status = decision; // 'Approved' or 'Rejected'
-        lv.actionBy = `${db.currentUser.name || 'Principal'} (${db.currentUser.role === 'principal' ? 'Principal' : 'Admin'})`;
-        lv.actionAt = new Date().toISOString();
 
-        // Automatically sync Approved Leave into Attendance ('L') for all leave dates!
+        // 1. Automatically sync Approved Leave into Attendance ('L') for all leave dates!
         if (lv.type === 'student') {
             applyStudentLeaveToAttendance(lv, decision === 'Approved');
         }
 
-        saveDB();
+        // 2. Remove the processed leave request immediately after Approve/Reject so it does not keep showing
+        if (lv.voiceUrl) {
+            deleteDriveFilesByUrls([lv.voiceUrl]);
+        }
+        db.leaves = (db.leaves || []).filter(x => x.id !== leaveId);
+
+        saveDB(true);
+
         renderLeaveRequestsList();
         updateLeaveNotifications();
         renderAttendanceCards();
         renderMonthlyReport();
         showToast(decision === 'Approved'
-            ? (lv.type === 'student' ? 'छुट्टी Approve ✅ और Attendance में Leave (L) अपडेट हो गई!' : 'टीचर की छुट्टी Approve ✅ हो गई!')
-            : 'छुट्टी आवेदन Reject ❌ कर दिया गया!');
+            ? (lv.type === 'student' ? 'छुट्टी Approve ✅, Attendance में Leave (L) सेव और आवेदन सूची से हटा दिया गया!' : 'टीचर की छुट्टी Approve ✅ और आवेदन सूची से हटा दिया गया!')
+            : 'छुट्टी आवेदन Reject ❌ और सूची से हटा दिया गया!');
     }
 
     function deleteLeaveRequest(leaveId) {
@@ -3443,7 +3503,8 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
 
         db.leaves.forEach(l => {
             const endDt = (l.toDate || l.fromDate || '').trim();
-            if (endDt && endDt < today) {
+            const isDecided = (l.status === 'Approved' || l.status === 'Rejected');
+            if (isDecided || (endDt && endDt < today)) {
                 removedCount++;
                 if (l.voiceUrl) expiredVoiceUrls.push(l.voiceUrl);
             } else {
@@ -3912,16 +3973,40 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
     // =========================================================================
     // 5. DAILY ATTENDANCE & ABSENT WHATSAPP ALERTS
     // =========================================================================
+    function onAttDateChange(newDateVal) {
+        if (newDateVal) {
+            localSelectedAttDate = newDateVal;
+        }
+        renderAttendanceCards();
+    }
+
+    function getActiveAttDate() {
+        const picker = document.getElementById('attDatePicker');
+        if (picker && picker.value) {
+            localSelectedAttDate = picker.value;
+            return picker.value;
+        }
+        if (localSelectedAttDate) {
+            if (picker) picker.value = localSelectedAttDate;
+            return localSelectedAttDate;
+        }
+        const today = getTodayISO();
+        localSelectedAttDate = today;
+        if (picker) picker.value = today;
+        return today;
+    }
+
     function renderAttendanceCards() {
-        const dt = document.getElementById('attDatePicker').value || getTodayISO();
-        if (!db.attendance[dt]) db.attendance[dt] = {};
+        const dt = getActiveAttDate();
+        if (!db.attendance || typeof db.attendance !== 'object') db.attendance = {};
+        const dayAtt = db.attendance[dt] || {};
         const list = db.students.filter(s => s.classId === db.selectedClassId);
 
         let p = 0, a = 0, l = 0;
         list.forEach(s => {
-            if (db.attendance[dt][s.id] === 'P') p++;
-            if (db.attendance[dt][s.id] === 'A') a++;
-            if (db.attendance[dt][s.id] === 'L') l++;
+            if (dayAtt[s.id] === 'P') p++;
+            if (dayAtt[s.id] === 'A') a++;
+            if (dayAtt[s.id] === 'L') l++;
         });
 
         document.getElementById('kpiTotal').textContent = list.length;
@@ -3938,7 +4023,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
         }
 
         mount.innerHTML = list.map(stu => {
-            const st = db.attendance[dt][stu.id] || '';
+            const st = dayAtt[stu.id] || '';
             const av = renderAvatarCircle(stu.photo, (stu.name || 'S')[0], 44, '#0e336b');
 
             const leaveTag = st === 'L'
@@ -3969,17 +4054,19 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
     }
 
     function markStudentAtt(stuId, status) {
-        const dt = document.getElementById('attDatePicker').value || getTodayISO();
+        const dt = getActiveAttDate();
+        if (!db.attendance || typeof db.attendance !== 'object') db.attendance = {};
         if (!db.attendance[dt]) db.attendance[dt] = {};
         db.attendance[dt][stuId] = status;
-        saveDB();
+        saveDB(true);
         renderAttendanceCards();
         if (status === 'A') showToast('Absent marked & synced! Tap 📲 to send WhatsApp.');
         if (status === 'L') showToast('Approved Leave (L) marked & synced!');
     }
 
     function markAllPresent() {
-        const dt = document.getElementById('attDatePicker').value || getTodayISO();
+        const dt = getActiveAttDate();
+        if (!db.attendance || typeof db.attendance !== 'object') db.attendance = {};
         if (!db.attendance[dt]) db.attendance[dt] = {};
         db.students.filter(s => s.classId === db.selectedClassId).forEach(s => {
             // Preserve Approved Leave ('L') students; mark others Present ('P')
@@ -3987,7 +4074,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
                 db.attendance[dt][s.id] = 'P';
             }
         });
-        saveDB();
+        saveDB(true);
         renderAttendanceCards();
         showToast('All remaining students marked Present (Approved Leaves preserved)!');
     }
@@ -4871,14 +4958,16 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
             return;
         }
         if (!confirm("Reset all students' previous fee accounts to 0 so fees can start fresh from December?")) return;
+        const nowTs = Date.now();
         (db.students || []).forEach(stu => {
             stu.feeTotal = 0;
             stu.feePaid = 0;
             stu.feeMonths = [];
             stu.feeHistory = [];
             stu.lastPayRemark = 'December Session Start (Account 0)';
+            stu.feeUpdatedAt = nowTs;
         });
-        saveDB();
+        saveDB(true);
         renderFeeCards();
         showToast("✅ All students' fee accounts reset to 0! Add fees starting from December.");
     }
@@ -4946,7 +5035,8 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
         stu.feeMonths = [];
         stu.feeHistory = [];
         stu.lastPayRemark = 'Reset to 0';
-        saveDB();
+        stu.feeUpdatedAt = Date.now();
+        saveDB(true);
         renderFeeCards();
         showToast(`${stu.name} 's fee account has been reset to 0!`);
     }
@@ -5048,7 +5138,8 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
                 mode,
                 remark
             });
-            saveDB();
+            stu.feeUpdatedAt = Date.now();
+            saveDB(true);
             renderFeeCards();
             closeModal('collectFeeModal');
             showToast(`₹${amt} fee recorded & synced!`);
@@ -5104,7 +5195,8 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
         if (stu.feePaid > stu.feeTotal && stu.feeTotal === 0) {
             stu.feePaid = 0;
         }
-        saveDB();
+        stu.feeUpdatedAt = Date.now();
+        saveDB(true);
         renderFeeCards();
         const dueInfo = getStudentMonthWiseDueSummary(stu);
         document.getElementById('addMonthStuBanner').textContent = `${stu.name} (#${stu.roll}) • Total Fee: ₹${stu.feeTotal || 0} | Due: ₹${dueInfo.overallDue}${dueInfo.text ? ' (' + dueInfo.text + ')' : ''}`;
@@ -5158,10 +5250,11 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
             });
             stu.feeTotal = (Number(stu.feeTotal) || 0) + addAmt;
             stu.lastPayRemark = `${customLabel} Due Added`;
-            saveDB();
+            stu.feeUpdatedAt = Date.now();
+            saveDB(true);
             renderFeeCards();
             closeModal('addMonthFeeModal');
-            showToast(`${customLabel} (₹${addAmt}) added!`);
+            showToast(`${customLabel} (₹${addAmt}) added & saved!`);
             return;
         }
 
@@ -5180,7 +5273,8 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
 
         stu.feeTotal = (Number(stu.feeTotal) || 0) + addAmt;
         stu.lastPayRemark = `${monthLabel} Monthly Fee Added`;
-        saveDB();
+        stu.feeUpdatedAt = Date.now();
+        saveDB(true);
         renderFeeCards();
         closeModal('addMonthFeeModal');
         showToast(`${monthLabel} fee (₹${addAmt}) added!`);
@@ -6560,6 +6654,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
     // =========================================================================
     window.onload = async function () {
         const today = getTodayISO();
+        localSelectedAttDate = today;
         document.getElementById('attDatePicker').value = today;
         document.getElementById('reportMonthIn').value = today.slice(0, 7);
         document.getElementById('waTemplateBox').value = db.waTemplate || WA_TEMPLATES.hi;
