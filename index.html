@@ -681,6 +681,21 @@
                     </button>
                 </div>
 
+                <!-- Fees Search, Filter & Bulk Monthly Fee Bar -->
+                <div class="card-3d" style="padding: 10px; display: flex; flex-direction: column; gap: 8px;">
+                    <div style="display: flex; gap: 6px;">
+                        <input type="text" id="feeSearchBox" oninput="renderFeeCards()" placeholder="🔍 Search student name or roll..." class="input-3d" style="padding: 8px 10px; font-size: 12px; flex: 1;">
+                        <button type="button" onclick="openBulkClassMonthlyFeeModal()" class="btn-3d btn-navy principal-only" style="padding: 8px 10px; font-size: 10px; white-space: nowrap;">
+                            ⚡ Bulk Month Fee
+                        </button>
+                    </div>
+                    <div style="display: flex; gap: 6px; overflow-x: auto;">
+                        <button type="button" id="feeFilter-ALL" onclick="setFeeListFilter('ALL')" class="class-chip active" style="padding: 5px 10px; font-size: 10px;">All</button>
+                        <button type="button" id="feeFilter-DUE" onclick="setFeeListFilter('DUE')" class="class-chip" style="padding: 5px 10px; font-size: 10px;">⏳ Pending Due</button>
+                        <button type="button" id="feeFilter-PAID" onclick="setFeeListFilter('PAID')" class="class-chip" style="padding: 5px 10px; font-size: 10px;">✅ Full Paid</button>
+                    </div>
+                </div>
+
                 <div id="feeCardsMount" style="display: flex; flex-direction: column; gap: 10px;"></div>
             </section>
 
@@ -1082,6 +1097,36 @@
                     <label class="lbl">Previous Class</label>
                     <input type="text" id="inStuPrevClass" class="input-3d" placeholder="e.g. Class 9th">
                 </div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                <div>
+                    <label class="lbl">Gender</label>
+                    <select id="inStuGender" class="input-3d">
+                        <option value="Male">👦 Male</option>
+                        <option value="Female">👧 Female</option>
+                        <option value="Other">🧑 Other</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="lbl">Blood Group</label>
+                    <select id="inStuBlood" class="input-3d">
+                        <option value="">-- Optional --</option>
+                        <option value="A+">A+</option>
+                        <option value="A-">A-</option>
+                        <option value="B+">B+</option>
+                        <option value="B-">B-</option>
+                        <option value="O+">O+</option>
+                        <option value="O-">O-</option>
+                        <option value="AB+">AB+</option>
+                        <option value="AB-">AB-</option>
+                    </select>
+                </div>
+            </div>
+
+            <div>
+                <label class="lbl">Full Residential Address (Auto-fills from Aadhaar Back)</label>
+                <input type="text" id="inStuAddress" class="input-3d" placeholder="Village/Mohalla, Post, District, PIN">
             </div>
 
             <!-- Student Photo: Live Camera + Album -->
@@ -1746,8 +1791,8 @@
             </button>
             <textarea id="appsScriptCodeHolder" readonly rows="6" class="input-3d" style="font-family: monospace; font-size: 10px; background: #0f172a; color: #e2e8f0;">/**
  * ============================================================================
- * BABA COACHING CENTRE - CUSTOM GOOGLE SHEETS &amp; DRIVE LIVE SYNC BACKEND
- * (आपके BABA_Coaching_Centre_Google_Sheets_Template के कॉलम के अनुसार तैयार)
+ * BABA COACHING CENTRE - COMPLETE GOOGLE SHEETS &amp; DRIVE LIVE SYNC BACKEND
+ * (सभी डेटा फील्ड्स, Address, Gender, Aadhaar/Photo URLs, Batch Transfers, Audit Logs व Sessions सहित)
  * ============================================================================
  */
 
@@ -1815,7 +1860,7 @@ function doPost(e) {
       const viewUrl = body.isPdf
         ? ('https://drive.google.com/file/d/' + file.getId() + '/view?usp=sharing')
         : (body.isAudio
-            ? ('https://docs.google.com/uc?export=open&id=' + file.getId())
+            ? ('https://docs.google.com/uc?export=open&amp;id=' + file.getId())
             : ('https://lh3.googleusercontent.com/d/' + file.getId()));
       return ContentService
         .createTextOutput(JSON.stringify({ ok: true, fileId: file.getId(), url: viewUrl }))
@@ -1834,7 +1879,6 @@ function doPost(e) {
       stateSheet.getRange('C2').setValue(nextVersion);
       stateSheet.getRange('D2').setValue(nowIso);
 
-      // आपकी मौजूदा शीट के सभी टैब्स (Classes, Students, Teachers, Attendance, Fees, Exams, ExamResults, Settings) में सीधा डेटा भरें
       syncToTemplateTabs(ss, incoming, body.updatedBy || 'Principal', nowIso);
 
       return ContentService
@@ -1872,6 +1916,12 @@ function writeSheetRows(ss, tabName, headers, rows) {
   sheet.getRange(1, 1, allData.length, headers.length).setValues(allData);
 }
 
+function safeSheetUrl(val) {
+  if (!val) return '';
+  const s = String(val);
+  return s.startsWith('data:') ? 'Saved in App DB (Base64)' : s;
+}
+
 function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
   try {
     const classes = db.classes || [];
@@ -1883,7 +1933,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
     const stuMap = {};
     students.forEach(s =&gt; { stuMap[s.id] = s; });
 
-    // 1. Classes टैब: ClassID, ClassName, Section, BatchTime, ClassTeacherID, MonthlyFee, Status
+    // 1. Classes टैब
     const classRows = classes.map(c =&gt; [
       c.id, c.name, 'A', c.timing || '', '', '', 'Active'
     ]);
@@ -1892,28 +1942,60 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
       classRows
     );
 
-    // 2. Students टैब (AdmissionNo, DOB, MotherMobile, EmergencyMobile, PreviousSchool, Status सहित)
+    // 2. Students टैब
     const studentRows = students.map(s =&gt; [
-      s.id, s.admissionNo || '', s.name, s.classId, s.roll, s.parent, s.motherName || '',
-      s.phone, s.motherPhone || '', s.emergencyPhone || '', s.dob || '',
-      '', s.admissionDate || '', s.previousSchool || '', s.previousClass || '',
-      s.feeTotal || 0, s.status || 'Active'
+      s.id, s.admissionNo || '', s.name, s.classId, s.roll, s.gender || '', s.bloodGroup || '',
+      s.parent, s.motherName || '', s.phone, s.motherPhone || '', s.emergencyPhone || '', s.dob || '',
+      s.address || '', s.aadhaar || '', safeSheetUrl(s.photo), safeSheetUrl(s.aadhaarFrontImg || s.aadhaarImg), safeSheetUrl(s.aadhaarBackImg),
+      s.admissionDate || '', s.previousSchool || '', s.previousClass || '',
+      s.feeTotal || 0, s.feePaid || 0, Math.max(0, (Number(s.feeTotal) || 0) - (Number(s.feePaid) || 0)),
+      s.status || 'Active'
     ]);
     writeSheetRows(ss, 'Students',
-      ['StudentID', 'AdmissionNo', 'Name', 'ClassID', 'RollNo', 'FatherName', 'MotherName', 'FatherMobile', 'MotherMobile', 'EmergencyMobile', 'DOB', 'Address', 'AdmissionDate', 'PreviousSchool', 'PreviousClass', 'NetFee', 'Status'],
+      [
+        'StudentID', 'AdmissionNo', 'Name', 'ClassID', 'RollNo', 'Gender', 'BloodGroup',
+        'FatherName', 'MotherName', 'FatherMobile', 'MotherMobile', 'EmergencyMobile', 'DOB',
+        'Address', 'AadhaarNo', 'StudentPhotoURL', 'AadhaarFrontURL', 'AadhaarBackURL',
+        'AdmissionDate', 'PreviousSchool', 'PreviousClass',
+        'NetFee', 'PaidFee', 'BalanceDue', 'Status'
+      ],
       studentRows
     );
 
-    // 3. Teachers टैब: TeacherID, Name, Mobile, Subject, ClassID, Salary, JoiningDate, Status
+    // 2B. BatchTransfers टैब
+    const transferRows = [];
+    students.forEach(s =&gt; {
+      (s.transferHistory || []).forEach((tr, idx) =&gt; {
+        transferRows.push([
+          'TR_' + s.id + '_' + (idx + 1),
+          s.id,
+          s.admissionNo || '',
+          s.name,
+          tr.date || '',
+          tr.fromClass || '',
+          tr.toClass || '',
+          tr.oldRoll || '',
+          tr.newRoll || '',
+          tr.note || ''
+        ]);
+      });
+    });
+    writeSheetRows(ss, 'BatchTransfers',
+      ['TransferID', 'StudentID', 'AdmissionNo', 'StudentName', 'TransferDate', 'FromBatch', 'ToBatch', 'OldRoll', 'NewRoll', 'Remarks'],
+      transferRows
+    );
+
+    // 3. Teachers टैब
     const teacherRows = teachers.map(t =&gt; [
-      t.id, t.name, t.phone, t.subject, '', '', '', t.active === false ? 'Disabled' : (t.role === 'admin' ? 'Admin Teacher' : 'Active')
+      t.id, t.name, t.phone, t.subject, t.role || 'teacher', safeSheetUrl(t.photo),
+      t.active === false ? 'Disabled' : 'Active'
     ]);
     writeSheetRows(ss, 'Teachers',
-      ['TeacherID', 'Name', 'Mobile', 'Subject', 'ClassID', 'Salary', 'JoiningDate', 'Status'],
+      ['TeacherID', 'Name', 'Mobile', 'Subject', 'AccessRole', 'PhotoURL', 'Status'],
       teacherRows
     );
 
-    // 4. Attendance टैब: AttendanceID, Date, StudentID, ClassID, Status, MarkedBy, MarkedAt, Remarks
+    // 4. Attendance टैब
     const attRows = [];
     Object.keys(attendance).sort().forEach(dt =&gt; {
       const dayRec = attendance[dt] || {};
@@ -1925,21 +2007,21 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
             'ATT_' + dt + '_' + sid,
             dt,
             sid,
+            stu.name || '',
             stu.classId || '',
             st === 'P' ? 'Present' : (st === 'L' ? 'Leave' : 'Absent'),
             updatedBy,
-            nowIso,
-            ''
+            nowIso
           ]);
         }
       });
     });
     writeSheetRows(ss, 'Attendance',
-      ['AttendanceID', 'Date', 'StudentID', 'ClassID', 'Status', 'MarkedBy', 'MarkedAt', 'Remarks'],
+      ['AttendanceID', 'Date', 'StudentID', 'StudentName', 'ClassID', 'Status', 'MarkedBy', 'MarkedAt'],
       attRows
     );
 
-    // 5. Fees टैब (Session, FeeHead, Fine/Concession, Payment/Refund सुरक्षित इतिहास सहित)
+    // 5. Fees टैब
     const activeSess = db.activeAcademicSession || '2026-2027';
     const feeRows = [];
     students.forEach(s =&gt; {
@@ -1949,20 +2031,26 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
       const history = Array.isArray(s.feeHistory) &amp;&amp; s.feeHistory.length &gt; 0 ? s.feeHistory : null;
       if (history) {
         history.forEach((h, i) =&gt; {
-          if (h.type === 'audit_old') return;
+          const txType = h.type || 'payment';
+          const statusLabel = txType === 'refund'
+            ? 'Refunded'
+            : (txType === 'audit_old' ? 'Edited (Old Audit Record)' : (bal === 0 ? 'Paid' : 'Partial'));
           feeRows.push([
             h.receiptNo || ('FEE_' + s.id + '_' + (i + 1)),
             h.session || activeSess,
             s.id,
+            s.name,
+            txType.toUpperCase(),
             h.category || 'Monthly Fee',
             h.remark || 'Tuition Fee',
             total,
-            h.type === 'refund' ? -(Number(h.amount) || 0) : (Number(h.amount) || 0),
+            txType === 'refund' ? -(Number(h.amount) || 0) : (Number(h.amount) || 0),
             h.date || '',
             h.mode || 'Cash',
             h.receiptNo || '',
             bal,
-            h.type === 'refund' ? 'Refunded' : (bal === 0 ? 'Paid' : 'Partial')
+            statusLabel,
+            h.recordedBy || updatedBy
           ]);
         });
       } else {
@@ -1970,6 +2058,8 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
           s.lastReceiptNo || ('FEE_' + s.id),
           activeSess,
           s.id,
+          s.name,
+          'SUMMARY',
           'Monthly Fee',
           s.lastPayRemark || 'Monthly Fee',
           total,
@@ -1978,13 +2068,57 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
           paid &gt; 0 ? (s.lastPayMode || 'Cash') : '',
           paid &gt; 0 ? (s.lastReceiptNo || '') : '',
           bal,
-          bal === 0 ? 'Paid' : (paid &gt; 0 ? 'Partial' : 'Pending')
+          bal === 0 ? 'Paid' : (paid &gt; 0 ? 'Partial' : 'Pending'),
+          updatedBy
         ]);
       }
     });
     writeSheetRows(ss, 'Fees',
-      ['FeeID', 'Session', 'StudentID', 'FeeHead', 'Month', 'AmountDue', 'AmountPaid', 'PaymentDate', 'PaymentMode', 'ReceiptNo', 'Balance', 'Status'],
+      ['FeeID', 'Session', 'StudentID', 'StudentName', 'TransactionType', 'FeeHead', 'Particulars', 'NetTotalDue', 'AmountPaid', 'PaymentDate', 'PaymentMode', 'ReceiptNo', 'CurrentBalance', 'Status', 'RecordedBy'],
       feeRows
+    );
+
+    // 5B. FeeStructure टैब
+    const feeStructRows = [];
+    students.forEach(s =&gt; {
+      (s.feeMonths || []).forEach((fm, idx) =&gt; {
+        feeStructRows.push([
+          'FS_' + s.id + '_' + (idx + 1),
+          fm.session || activeSess,
+          s.id,
+          s.name,
+          fm.head || 'monthly',
+          fm.label || fm.shortName || fm.month || '',
+          Number(fm.amount) || 0
+        ]);
+      });
+    });
+    writeSheetRows(ss, 'FeeStructure',
+      ['EntryID', 'Session', 'StudentID', 'StudentName', 'HeadType', 'MonthOrLabel', 'Amount'],
+      feeStructRows
+    );
+
+    // 5C. ArchivedSessions टैब
+    const archRows = (db.archivedSessions || []).map(a =&gt; [
+      a.id || '',
+      a.session || '',
+      a.studentId || '',
+      a.studentName || '',
+      a.roll || '',
+      a.classId || '',
+      Number(a.feeMonthlyTotal) || 0,
+      Number(a.feeAdmissionTotal) || 0,
+      Number(a.feeFineTotal) || 0,
+      Number(a.feeDiscountTotal) || 0,
+      Number(a.feeTotal) || 0,
+      Number(a.feePaid) || 0,
+      Math.max(0, (Number(a.feeTotal) || 0) - (Number(a.feePaid) || 0)),
+      a.dueText || '',
+      a.archivedAt || ''
+    ]);
+    writeSheetRows(ss, 'ArchivedSessions',
+      ['ArchiveID', 'Session', 'StudentID', 'StudentName', 'RollNo', 'ClassID', 'MonthlyFee', 'AdmissionFee', 'LateFine', 'Concession', 'NetTotal', 'NetPaid', 'BalanceDue', 'DueDetails', 'ArchivedDate'],
+      archRows
     );
 
     // 6. Exams &amp; 7. ExamResults टैब
@@ -2000,6 +2134,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
       Object.keys(marksObj).forEach(sid =&gt; {
         const raw = String(marksObj[sid] || '').trim();
         if (!raw) return;
+        const stu = stuMap[sid] || {};
         const isAb = raw.toUpperCase() === 'AB';
         const obt = isAb ? 0 : (Number(raw) || 0);
         const pct = isAb ? 0 : Math.round((obt / totalM) * 100);
@@ -2009,12 +2144,12 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
           'RES_' + ex.id + '_' + sid,
           ex.id,
           sid,
+          stu.name || '',
           isAb ? 'AB' : obt,
           totalM,
           pct + '%',
           grade,
-          res,
-          ''
+          res
         ]);
       });
     });
@@ -2023,11 +2158,11 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
       examRows
     );
     writeSheetRows(ss, 'ExamResults',
-      ['ResultID', 'ExamID', 'StudentID', 'MarksObtained', 'TotalMarks', 'Percentage', 'Grade', 'Result', 'Remarks'],
+      ['ResultID', 'ExamID', 'StudentID', 'StudentName', 'MarksObtained', 'TotalMarks', 'Percentage', 'Grade', 'Result'],
       resultRows
     );
 
-    // 8. Leaves टैब (केवल सक्रिय/चल रही छुट्टियाँ; समाप्त हो चुकी छुट्टियाँ अपने-आप हट जाती हैं)
+    // 8. Leaves टैब
     const todayIso = nowIso.slice(0, 10);
     const leaves = (db.leaves || []).filter(l =&gt; ((l.toDate || l.fromDate || '') &gt;= todayIso));
     const leaveRows = leaves.map(l =&gt; [
@@ -2048,7 +2183,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
       leaveRows
     );
 
-    // 8B. LiveClasses, ClassPDFs एवं StudentQueries टैब अपडेट करें
+    // 8B. LiveClasses, ClassPDFs एवं StudentQueries टैब
     const liveRows = (db.liveClasses || []).map(lc =&gt; [
       lc.id, lc.classId, lc.subject, lc.topic, lc.scheduleTime, lc.url, lc.status || 'LIVE', lc.teacherName || ''
     ]);
@@ -2073,14 +2208,22 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
       queryRows
     );
 
-    // 9. Settings टैब अपडेट करें
+    // 9. Settings टैब
     const coachingTitle = (db.branding &amp;&amp; db.branding.title) || 'BABA COACHING CENTRE';
+    const pProf = db.principalProfile || {};
     writeSheetRows(ss, 'Settings',
       ['Setting', 'Value'],
       [
         ['CoachingName', coachingTitle],
-        ['PrincipalPaymentMobile', db.principalPayPhone || '9162510000'],
-        ['AcademicSession', '2026-2027'],
+        ['PrincipalName', pProf.name || 'Satyanand Sir'],
+        ['PrincipalDesignation', pProf.subject || 'Principal &amp; Director'],
+        ['PrincipalPhotoURL', safeSheetUrl(pProf.photo)],
+        ['PrincipalPaymentMobile', db.principalPayPhone || '9162519511'],
+        ['OfficialUPI_ID', db.upiId || ''],
+        ['OfficialBankName', db.upiBank || ''],
+        ['OfficialUPI_QR_URL', safeSheetUrl(db.upiQr)],
+        ['AcademicSession', activeSess],
+        ['LeaveSoundID', db.leaveSoundId || 'ios_01'],
         ['WhatsAppMode', 'Manual'],
         ['LastSyncedAt', nowIso]
       ]
@@ -2361,7 +2504,7 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
     let lastSyncedVersion = 0;
     let isPushingToCloud = false;
 
-    const DEFAULT_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbzaRIDtpggTEZ6RLiw7iGl3NW4WFRmF29HkKknapf6o6bZkUhe9LKyXU1niJkihFbrD/exec';
+    const DEFAULT_WEBAPP_URL = 'https://script.google.com/macros/s/AKfycbxGxiG0sLH_sZmWSaCXneyskhGEu94D4DvyjuWc-J_-s6HpX8Ygc0QeuKMz9-HRxV31FQ/exec';
 
     function getWebAppUrl() {
         const saved = (localStorage.getItem(GSHEET_URL_KEY) || '').trim();
@@ -8940,6 +9083,361 @@ function syncToTemplateTabs(ss, db, updatedBy, nowIso) {
             startRealtimeSyncLoop();
         }
     };
+
+    // =========================================================================
+    // UPGRADED STUDENTS PROFILE, FEES & ATTENDANCE ENGINE
+    // =========================================================================
+    let activeFeeListFilter = 'ALL';
+    let activeAttListFilter = 'ALL';
+
+    function setFeeListFilter(f) {
+        activeFeeListFilter = f;
+        ['ALL', 'DUE', 'PAID'].forEach(k => {
+            const btn = document.getElementById('feeFilter-' + k);
+            if (btn) btn.classList.toggle('active', k === f);
+        });
+        renderFeeCards();
+    }
+
+    function setAttListFilter(f) {
+        activeAttListFilter = f;
+        ['ALL', 'UNMARKED', 'P', 'A', 'L'].forEach(k => {
+            const btn = document.getElementById('attFilter-' + k);
+            if (btn) btn.classList.toggle('active', k === f);
+        });
+        renderAttendanceCards();
+    }
+
+    // 1. Aadhaar Back Side se Address Auto-Fill
+    const _origApplyAadhaar = applyExtractedAadhaarFieldsToForm;
+    applyExtractedAadhaarFieldsToForm = function(parsed, side) {
+        const res = _origApplyAadhaar(parsed, side);
+        if (parsed && parsed.address) {
+            const addrEl = document.getElementById('inStuAddress');
+            if (addrEl && (!addrEl.value.trim() || side === 'aadhaarBack')) {
+                addrEl.value = parsed.address;
+                if (Array.isArray(res)) res.push('Address');
+                else return ['Address'];
+            }
+        }
+        return res;
+    };
+
+    // 2. Open Add/Edit Student Modal mein naye fields (Address, Gender, Blood) handle karna
+    const _origOpenAddStu = openAddStudentModal;
+    openAddStudentModal = function() {
+        _origOpenAddStu();
+        if (document.getElementById('inStuGender')) document.getElementById('inStuGender').value = 'Male';
+        if (document.getElementById('inStuBlood')) document.getElementById('inStuBlood').value = '';
+        if (document.getElementById('inStuAddress')) document.getElementById('inStuAddress').value = '';
+    };
+
+    const _origOpenEditStu = openEditStudentModal;
+    openEditStudentModal = function(id) {
+        _origOpenEditStu(id);
+        const stu = db.students.find(s => s.id === id);
+        if (!stu) return;
+        if (document.getElementById('inStuGender')) document.getElementById('inStuGender').value = stu.gender || 'Male';
+        if (document.getElementById('inStuBlood')) document.getElementById('inStuBlood').value = stu.bloodGroup || '';
+        if (document.getElementById('inStuAddress')) document.getElementById('inStuAddress').value = stu.address || '';
+    };
+
+    // 3. Save Student mein Address, Gender, Blood Group save karna
+    const _origSaveStudent = saveStudent;
+    saveStudent = function(e) {
+        const editId = document.getElementById('editStuId').value;
+        const genderVal = (document.getElementById('inStuGender')?.value || 'Male').trim();
+        const bloodVal = (document.getElementById('inStuBlood')?.value || '').trim();
+        const addrVal = (document.getElementById('inStuAddress')?.value || '').trim();
+
+        _origSaveStudent(e);
+
+        const targetStu = editId
+            ? db.students.find(s => s.id === editId)
+            : db.students[db.students.length - 1];
+        if (targetStu) {
+            targetStu.gender = genderVal;
+            targetStu.bloodGroup = bloodVal;
+            targetStu.address = addrVal;
+            saveLocalDBOnly();
+            scheduleCloudSave(true);
+        }
+    };
+
+    // 4. Student Cards mein Direct Call + WhatsApp + Address Badge
+    renderStudentCards = function() {
+        const q = (document.getElementById('stuSearchBox').value || '').toLowerCase();
+        const canManage = isCurrentUserPrincipalOrAdmin();
+        const classStudents = (db.students || []).filter(s => s.classId === db.selectedClassId);
+
+        const counts = { 'Active': 0, 'Inactive': 0, 'Passed Out': 0, 'Archived': 0 };
+        classStudents.forEach(s => {
+            const st = s.status || 'Active';
+            if (counts[st] !== undefined) counts[st]++;
+            else counts['Active']++;
+        });
+        Object.keys(counts).forEach(k => {
+            const el = document.getElementById('stuCnt-' + k);
+            if (el) el.textContent = counts[k];
+        });
+
+        const list = classStudents.filter(s => {
+            const st = s.status || 'Active';
+            if (st !== activeStudentStatusFilter) return false;
+            return (
+                String(s.name || '').toLowerCase().includes(q) ||
+                String(s.roll || '').toLowerCase().includes(q) ||
+                String(s.admissionNo || '').toLowerCase().includes(q) ||
+                String(s.address || '').toLowerCase().includes(q) ||
+                String(s.phone || '').includes(q)
+            );
+        });
+
+        const mount = document.getElementById('studentCardsMount');
+        if (list.length === 0) {
+            mount.innerHTML = `<div class="card-3d" style="text-align:center;color:#64748b;padding:20px;">No ${esc(activeStudentStatusFilter)} students found in this class.</div>`;
+            return;
+        }
+        mount.innerHTML = list.map(stu => {
+            const circleAv = renderAvatarCircle(stu.photo, (stu.name || 'S')[0], 52, '#0e336b');
+            const st = stu.status || 'Active';
+            const stBadge = st === 'Active' ? '<span class="badge badge-green">Active</span>'
+                : st === 'Inactive' ? '<span class="badge badge-amber">Inactive</span>'
+                : st === 'Passed Out' ? '<span class="badge badge-blue">Passed Out</span>'
+                : '<span class="badge badge-red">Archived</span>';
+            const admLabel = stu.admissionNo ? `<span class="badge badge-blue" style="font-size:9px;">${esc(stu.admissionNo)}</span>` : '';
+
+            return `
+            <div class="card-3d" style="display:flex;flex-direction:column;gap:8px;">
+                <div onclick="openIdCard('${stu.id}')" style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;cursor:pointer;">
+                    <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                        ${circleAv}
+                        <div style="min-width:0;">
+                            <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                                <span style="font-size:15px;font-weight:900;color:#0f172a;">#${esc(stu.roll)} ${esc(stu.name)}</span>
+                                ${admLabel}
+                            </div>
+                            <div style="font-size:11px;color:#475569;font-weight:700;margin-top:2px;">
+                                Father: ${esc(stu.parent)}${stu.bloodGroup ? ` • 🩸 ${esc(stu.bloodGroup)}` : ''}
+                            </div>
+                            <div style="font-size:11px;color:#0e336b;font-weight:700;">
+                                📱 ${esc(stu.phone)}${stu.address ? ` • 📍 ${esc(stu.address)}` : ''}
+                            </div>
+                        </div>
+                    </div>
+                    <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0;">
+                        ${stBadge}
+                        ${canManage && st !== 'Archived' ? `<button type="button" onclick="event.stopPropagation();archiveStudentRecord('${stu.id}')" class="btn-3d btn-light" style="padding:4px 7px;font-size:10px;">🗄️ Archive</button>` : ''}
+                        ${canManage && st === 'Archived' ? `<button type="button" onclick="event.stopPropagation();restoreStudentFromArchive('${stu.id}')" class="btn-3d btn-green" style="padding:4px 7px;font-size:10px;">♻️ Restore</button>` : ''}
+                    </div>
+                </div>
+                <div style="display:grid;grid-template-columns:${canManage ? '1fr 0.7fr 0.7fr 0.8fr 0.8fr' : '1fr 0.8fr 0.8fr'};gap:5px;">
+                    <button type="button" onclick="openIdCard('${stu.id}')" class="btn-3d btn-navy" style="padding:8px 2px;font-size:10px;">👤 ID Card</button>
+                    <a href="tel:+91${esc(stu.phone)}" class="btn-3d btn-light" style="padding:8px 2px;font-size:10px;">📞 Call</a>
+                    <a href="${getPersonalWhatsAppLink(stu.phone, 'नमस्ते ' + stu.parent + ' जी,')}" target="_blank" class="btn-3d btn-wa" style="padding:8px 2px;font-size:10px;">📲 WA</a>
+                    ${canManage ? `<button type="button" onclick="openEditStudentModal('${stu.id}')" class="btn-3d btn-light" style="padding:8px 2px;font-size:10px;">✏️ Edit</button>` : ''}
+                    ${canManage ? `<button type="button" onclick="openBatchTransferModal('${stu.id}')" class="btn-3d btn-gold" style="padding:8px 2px;font-size:10px;">🔄 Shift</button>` : ''}
+                </div>
+            </div>`;
+        }).join('');
+    };
+
+    // 5. Upgraded Attendance Cards (Only Active Students + % Badge + Quick Filter)
+    function getStudentOverallAttPct(stuId) {
+        let p = 0, a = 0;
+        Object.values(db.attendance || {}).forEach(day => {
+            if (day && day[stuId] === 'P') p++;
+            if (day && day[stuId] === 'A') a++;
+        });
+        return (p + a) > 0 ? Math.round((p / (p + a)) * 100) : 100;
+    }
+
+    renderAttendanceCards = function() {
+        const dt = getActiveAttDate();
+        if (!db.attendance || typeof db.attendance !== 'object') db.attendance = {};
+        const dayAtt = db.attendance[dt] || {};
+        const activeList = db.students.filter(s => s.classId === db.selectedClassId && (s.status || 'Active') === 'Active');
+
+        let p = 0, a = 0, l = 0, unmarked = 0;
+        activeList.forEach(s => {
+            const st = dayAtt[s.id] || '';
+            if (st === 'P') p++;
+            else if (st === 'A') a++;
+            else if (st === 'L') l++;
+            else unmarked++;
+        });
+
+        document.getElementById('kpiTotal').textContent = activeList.length;
+        document.getElementById('kpiPresent').textContent = p;
+        document.getElementById('kpiAbsent').textContent = a;
+        const kpiLeaveEl = document.getElementById('kpiLeave');
+        if (kpiLeaveEl) kpiLeaveEl.textContent = l;
+        document.getElementById('absentCountBadge').textContent = a;
+
+        const filteredList = activeList.filter(s => {
+            const st = dayAtt[s.id] || '';
+            if (activeAttListFilter === 'UNMARKED') return !st;
+            if (activeAttListFilter === 'P') return st === 'P';
+            if (activeAttListFilter === 'A') return st === 'A';
+            if (activeAttListFilter === 'L') return st === 'L';
+            return true;
+        });
+
+        const mount = document.getElementById('attendanceCardsMount');
+        const filterBarHtml = `
+            <div style="display:flex;gap:5px;overflow-x:auto;padding-bottom:2px;">
+                <button type="button" id="attFilter-ALL" onclick="setAttListFilter('ALL')" class="class-chip ${activeAttListFilter === 'ALL' ? 'active' : ''}" style="padding:5px 10px;font-size:10px;">All (${activeList.length})</button>
+                <button type="button" id="attFilter-UNMARKED" onclick="setAttListFilter('UNMARKED')" class="class-chip ${activeAttListFilter === 'UNMARKED' ? 'active' : ''}" style="padding:5px 10px;font-size:10px;">⏳ Unmarked (${unmarked})</button>
+                <button type="button" id="attFilter-P" onclick="setAttListFilter('P')" class="class-chip ${activeAttListFilter === 'P' ? 'active' : ''}" style="padding:5px 10px;font-size:10px;">✅ P (${p})</button>
+                <button type="button" id="attFilter-A" onclick="setAttListFilter('A')" class="class-chip ${activeAttListFilter === 'A' ? 'active' : ''}" style="padding:5px 10px;font-size:10px;">❌ A (${a})</button>
+                <button type="button" id="attFilter-L" onclick="setAttListFilter('L')" class="class-chip ${activeAttListFilter === 'L' ? 'active' : ''}" style="padding:5px 10px;font-size:10px;">📝 L (${l})</button>
+            </div>
+        `;
+
+        if (filteredList.length === 0) {
+            mount.innerHTML = filterBarHtml + `<div class="card-3d" style="text-align:center;color:#64748b;padding:20px;">No students in this filter.</div>`;
+            return;
+        }
+
+        mount.innerHTML = filterBarHtml + filteredList.map(stu => {
+            const st = dayAtt[stu.id] || '';
+            const av = renderAvatarCircle(stu.photo, (stu.name || 'S')[0], 44, '#0e336b');
+            const pct = getStudentOverallAttPct(stu.id);
+            const pctBadge = `<span class="badge ${pct < 75 ? 'badge-red' : 'badge-blue'}" style="font-size:9px;margin-left:3px;">${pct}%</span>`;
+            const leaveTag = st === 'L' ? `<span class="badge badge-amber" style="margin-left:4px;">📝 LEAVE</span>` : '';
+
+            return `
+            <div class="card-3d" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px;${st === 'L' ? 'background:#fffbeb;border-color:#fcd34d;' : (!st ? 'border-left:4px solid #94a3b8;' : '')}">
+                <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                    ${av}
+                    <div style="min-width:0;">
+                        <div style="font-size:14px;font-weight:900;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">
+                            <span style="color:#1d4ed8;">#${esc(stu.roll)}</span> ${esc(stu.name)} ${pctBadge} ${leaveTag}
+                        </div>
+                        <div style="font-size:11px;color:#64748b;font-weight:700;">
+                            ${esc(stu.parent)} • 📱 ${esc(stu.phone)}
+                        </div>
+                    </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+                    <button type="button" onclick="markStudentAtt('${stu.id}','P')" class="pa-btn ${st === 'P' ? 'p-active' : ''}" style="width:36px;height:36px;font-size:13px;">P</button>
+                    <button type="button" onclick="markStudentAtt('${stu.id}','A')" class="pa-btn ${st === 'A' ? 'a-active' : ''}" style="width:36px;height:36px;font-size:13px;">A</button>
+                    <button type="button" onclick="markStudentAtt('${stu.id}','L')" class="pa-btn ${st === 'L' ? 'l-active' : ''}" style="width:36px;height:36px;font-size:13px;" title="Approved Leave">L</button>
+                    <button type="button" onclick="sendAbsentWhatsApp('${stu.id}')" class="btn-3d btn-wa" style="width:36px;height:36px;padding:0;font-size:15px;" title="Send WhatsApp">📲</button>
+                </div>
+            </div>`;
+        }).join('');
+    };
+
+    // 6. Upgraded renderFeeCards with Search & Status Filter (All / Due / Paid)
+    const _origRenderFeeCards = renderFeeCards;
+    renderFeeCards = function() {
+        _origRenderFeeCards();
+        const q = (document.getElementById('feeSearchBox')?.value || '').trim().toLowerCase();
+        if (!q && activeFeeListFilter === 'ALL') return;
+
+        const viewingSess = getViewingAcademicSession();
+        const isCurrentSession = (viewingSess === getActiveAcademicSession());
+        const list = db.students.filter(s => {
+            if (s.classId !== db.selectedClassId) return false;
+            const info = getStudentMonthWiseDueSummary(s, viewingSess);
+            if (activeFeeListFilter === 'DUE' && info.overallDue <= 0) return false;
+            if (activeFeeListFilter === 'PAID' && info.overallDue > 0) return false;
+            if (q && !String(s.name || '').toLowerCase().includes(q) && !String(s.roll || '').toLowerCase().includes(q)) return false;
+            return true;
+        });
+
+        const mount = document.getElementById('feeCardsMount');
+        if (list.length === 0) {
+            mount.innerHTML = `<div class="card-3d" style="text-align:center;color:#64748b;padding:20px;">No matching student fee records found.</div>`;
+            return;
+        }
+        mount.innerHTML = list.map(stu => {
+            const dueInfo = getStudentMonthWiseDueSummary(stu, viewingSess);
+            const due = dueInfo.overallDue;
+            const total = dueInfo.netTotal;
+            const paid = dueInfo.netPaid;
+            const circleAv = renderAvatarCircle(stu.photo, (stu.name || 'S')[0], 40, '#0e336b');
+            const headChips = [];
+            if (dueInfo.monthlyTotal > 0) headChips.push(`<span class="badge badge-blue" style="font-size:9px;">📅 Monthly: ₹${dueInfo.monthlyTotal}</span>`);
+            if (dueInfo.admissionTotal > 0) headChips.push(`<span class="badge badge-amber" style="font-size:9px;">🎓 Admission: ₹${dueInfo.admissionTotal}</span>`);
+            if (dueInfo.fineTotal > 0) headChips.push(`<span class="badge badge-red" style="font-size:9px;">⚠️ Fine: ₹${dueInfo.fineTotal}</span>`);
+            if (dueInfo.discountTotal > 0) headChips.push(`<span class="badge badge-green" style="font-size:9px;">🏅 Concession: -₹${dueInfo.discountTotal}</span>`);
+            const monthBadgesHtml = dueInfo.dueMonths.length > 0
+                ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:2px;">${dueInfo.dueMonths.map(m => `<span class="badge badge-red" style="font-size:10px;">⏳ ${esc(m.cleanName)}: ₹${m.due} Due</span>`).join('')}</div>`
+                : (total === 0 && paid === 0
+                    ? `<div style="font-size:10px;color:#64748b;font-weight:800;">🆕 Account: ₹0 (${esc(viewingSess)})</div>`
+                    : `<div style="font-size:10px;color:#059669;font-weight:800;">✅ All fees settled for ${esc(viewingSess)}</div>`);
+
+            return `
+            <div class="card-3d" style="display:flex;flex-direction:column;gap:8px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                    <div style="display:flex;align-items:center;gap:9px;min-width:0;">
+                        ${circleAv}
+                        <div style="min-width:0;">
+                            <div style="font-size:14px;font-weight:900;">#${esc(stu.roll)} ${esc(stu.name)}</div>
+                            <div style="font-size:11px;color:#64748b;font-weight:700;">Net Fee: ₹${total} • Paid: <span style="color:#059669;">₹${paid}</span></div>
+                        </div>
+                    </div>
+                    <span class="badge ${due === 0 ? 'badge-green' : 'badge-red'}" style="flex-shrink:0;">${due === 0 ? (total === 0 ? '₹0' : 'PAID') : 'Due ₹' + due}</span>
+                </div>
+                ${headChips.length > 0 ? `<div style="display:flex;flex-wrap:wrap;gap:4px;">${headChips.join('')}</div>` : ''}
+                ${monthBadgesHtml}
+                <div style="display:grid;grid-template-columns: ${isCurrentSession ? (due > 0 ? '1fr 1fr 0.9fr 0.9fr 0.85fr' : '1fr 1fr 0.9fr 0.9fr') : '1fr 1fr'};gap:4px;">
+                    ${isCurrentSession ? `<button type="button" onclick="openAddMonthFeeModal('${stu.id}')" class="btn-3d btn-green" style="padding:8px 2px;font-size:10px;">+ Fee/Fine</button>` : ''}
+                    ${isCurrentSession ? `<button type="button" onclick="openCollectFeeModal('${stu.id}')" class="btn-3d btn-navy" style="padding:8px 2px;font-size:10px;">+ Collect</button>` : ''}
+                    <button type="button" onclick="openStudentFeeHistoryModal('${stu.id}')" class="btn-3d btn-light" style="padding:8px 2px;font-size:10px;">📜 History</button>
+                    <button type="button" onclick="openFeeReceipt('${stu.id}')" class="btn-3d btn-wa" style="padding:8px 2px;font-size:10px;">🧾 Receipt</button>
+                    ${isCurrentSession && due > 0 ? `<button type="button" onclick="sendFeeDueWhatsApp('${stu.id}')" class="btn-3d btn-gold" style="padding:8px 2px;font-size:10px;">📲 Alert</button>` : ''}
+                </div>
+            </div>`;
+        }).join('');
+    };
+
+    // 7. Bulk Monthly Fee Generator for Entire Class
+    function openBulkClassMonthlyFeeModal() {
+        if (!isCurrentUserPrincipalOrAdmin()) return;
+        const cls = db.classes.find(c => c.id === db.selectedClassId);
+        const activeCount = db.students.filter(s => s.classId === db.selectedClassId && (s.status || 'Active') === 'Active').length;
+        if (activeCount === 0) {
+            showToast('Is class mein koi Active student nahi hai.');
+            return;
+        }
+        const ym = prompt(`"${cls ? cls.name : 'Class'}" ke sabhi ${activeCount} Active students par kis mahine ki fee lagani hai? (Format: YYYY-MM)`, getDefaultFeeStartMonth());
+        if (!ym || !/^\d{4}-\d{2}$/.test(ym.trim())) {
+            if (ym !== null) showToast('Sahi format YYYY-MM (jaise 2026-12) likhein!');
+            return;
+        }
+        const amtStr = prompt(`Monthly Fee Amount (₹) darj karein:`, '500');
+        const amt = Number(amtStr) || 0;
+        if (amt <= 0) return;
+
+        const [y, m] = ym.trim().split('-');
+        const mNames = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+        const monthLabel = `${mNames[Number(m) - 1] || m} ${y}`;
+        const shortNameOnly = mNames[Number(m) - 1] || ym;
+        const activeSess = getActiveAcademicSession();
+        let addedCount = 0;
+
+        db.students.filter(s => s.classId === db.selectedClassId && (s.status || 'Active') === 'Active').forEach(stu => {
+            if (!Array.isArray(stu.feeMonths)) stu.feeMonths = [];
+            const exists = stu.feeMonths.some(x => x.month === ym.trim() && (x.head || 'monthly') === 'monthly' && (x.session || activeSess) === activeSess);
+            if (!exists) {
+                stu.feeMonths.push({ month: ym.trim(), session: activeSess, head: 'monthly', label: monthLabel, shortName: shortNameOnly, amount: amt });
+                recomputeStudentFeeTotals(stu);
+                stu.feeUpdatedAt = Date.now();
+                addedCount++;
+            }
+        });
+
+        if (addedCount > 0) {
+            saveDB(true);
+            renderFeeCards();
+            showToast(`✅ ${addedCount} students par ${monthLabel} (₹${amt}) ki fee lag gayi!`);
+        } else {
+            showToast(`Sabhi active students par ${monthLabel} ki fee pehle se lagi hui hai.`);
+        }
+    }
 
     if ('serviceWorker' in navigator) {
         window.addEventListener('load', () => {
